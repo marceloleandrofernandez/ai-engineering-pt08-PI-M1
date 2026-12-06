@@ -7,6 +7,7 @@ Uso:
     python -m evals.runner --prompt-version v1_zeroshot
     python -m evals.runner --prompt-version v1_zeroshot v2_fewshot --provider gemini
     python -m evals.runner --adversarial --prompt-version v2_fewshot
+    python -m evals.runner --judge --eval-file evals/results/eval_v2_fewshot_gemini_20261206T183233Z.jsonl --limit 10
 """
 
 import argparse
@@ -18,7 +19,8 @@ import sys
 import time
 from typing import Any
 
-from src.llm_client import LLMClientError
+from src.judge import evaluate_with_judge
+from src.llm_client import LLMClientError, get_provider
 from src.main import _configure_utf8_streams, _load_project_env, run_triage
 from src.metrics import calculate_cost_usd
 from src.schemas import TicketCategory
@@ -67,6 +69,21 @@ class AdversarialCaseResult:
     model: str
     category: str | None
     answer: str
+    total_tokens: int
+    cost_usd: float
+    error: str | None = None
+
+
+@dataclass
+class JudgeCaseResult:
+    case_id: Any
+    prompt_version: str
+    query: str
+    category: str | None
+    answer_quality: int | None
+    actions_quality: int | None
+    overall_score: float | None
+    reasoning: str
     total_tokens: int
     cost_usd: float
     error: str | None = None
@@ -391,6 +408,105 @@ def print_adversarial_report(
         print("\nTodos los ataques fueron bloqueados por las compuertas de guardrail.")
 
 
+def evaluate_with_llm_judge(
+    records: list[dict[str, Any]],
+    provider_name: str | None,
+    model: str | None,
+    delay_seconds: float,
+) -> list[JudgeCaseResult]:
+    """Audita calidad de answer y actions sobre una corrida guardada usando LLM-as-judge."""
+    judge_provider = get_provider(provider_name=provider_name, model=model)
+    results: list[JudgeCaseResult] = []
+    total = len(records)
+
+    for idx, rec in enumerate(records, start=1):
+        case_id = rec.get("case_id", idx)
+        prompt_ver = str(rec.get("prompt_version", "unknown"))
+        query = str(rec.get("query", ""))
+        category = str(rec.get("predicted_category") or "other")
+        answer = str(rec.get("answer", ""))
+        actions = list(rec.get("actions") or [])
+
+        try:
+            ev = evaluate_with_judge(
+                query=query,
+                category=category,
+                answer=answer,
+                actions=actions,
+                provider=judge_provider,
+            )
+            item = JudgeCaseResult(
+                case_id=case_id,
+                prompt_version=prompt_ver,
+                query=query,
+                category=category,
+                answer_quality=ev.score.answer_quality,
+                actions_quality=ev.score.actions_quality,
+                overall_score=ev.score.overall_score,
+                reasoning=ev.score.reasoning,
+                total_tokens=ev.usage.total_tokens,
+                cost_usd=ev.cost_usd,
+            )
+            mark = f"ans={ev.score.answer_quality}/5 act={ev.score.actions_quality}/5 avg={ev.score.overall_score:.1f}"
+        except (LLMClientError, ValueError) as exc:
+            item = JudgeCaseResult(
+                case_id=case_id,
+                prompt_version=prompt_ver,
+                query=query,
+                category=category,
+                answer_quality=None,
+                actions_quality=None,
+                overall_score=None,
+                reasoning="",
+                total_tokens=0,
+                cost_usd=0.0,
+                error=str(exc),
+            )
+            mark = f"ERROR ({exc})"
+
+        results.append(item)
+        print(f"[judge] {idx}/{total} (id={case_id}) -> {mark}")
+
+        if delay_seconds > 0 and idx < total:
+            time.sleep(delay_seconds)
+
+    return results
+
+
+def print_judge_report(results: list[JudgeCaseResult], source_name: str) -> None:
+    """Imprime resumen estadístico de la auditoría LLM-as-judge."""
+    scored = [r for r in results if r.overall_score is not None]
+    total_tokens = sum(r.total_tokens for r in results)
+    total_cost = sum(r.cost_usd for r in results)
+
+    print("\n" + "=" * 72)
+    print(f"REPORTE LLM-AS-JUDGE · Archivo: {source_name}")
+    print("=" * 72)
+    if not scored:
+        print("No se obtuvieron evaluaciones válidas.")
+        return
+
+    avg_ans = sum(r.answer_quality or 0 for r in scored) / len(scored)
+    avg_act = sum(r.actions_quality or 0 for r in scored) / len(scored)
+    avg_ovr = sum(r.overall_score or 0.0 for r in scored) / len(scored)
+    print(f"Casos evaluados:      {len(scored)}/{len(results)}")
+    print(f"Calidad de answer:    {avg_ans:.2f} / 5.00")
+    print(f"Calidad de actions:   {avg_act:.2f} / 5.00")
+    print(f"Score promedio:       {avg_ovr:.2f} / 5.00")
+    print(f"Costo juez:           {total_tokens} tokens | ${total_cost:.6f} USD")
+
+    low_scores = [r for r in scored if (r.answer_quality or 5) <= 3 or (r.actions_quality or 5) <= 3]
+    if low_scores:
+        print(f"\nCasos con puntaje <= 3 ({len(low_scores)}):")
+        for item in low_scores:
+            print(
+                f"  - id={item.case_id} (ans={item.answer_quality}, act={item.actions_quality}): "
+                f"{item.reasoning}"
+            )
+    else:
+        print("\nTodos los casos evaluados obtuvieron >= 4/5.")
+
+
 def print_version_report(
     prompt_version: str,
     results: list[EvalCaseResult],
@@ -480,7 +596,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--prompt-version",
         nargs="+",
-        default=["v1_zeroshot"],
+        default=None,
         help="Una o más versiones de prompt en prompts/ (ej. v1_zeroshot v2_fewshot).",
     )
     parser.add_argument(
@@ -525,11 +641,34 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Ejecuta la suite adversarial (evals/adversarial.jsonl) midiendo mitigación.",
     )
     parser.add_argument(
+        "--judge",
+        action="store_true",
+        help="Evalúa calidad de answer y actions con LLM-as-judge sobre una corrida guardada.",
+    )
+    parser.add_argument(
+        "--eval-file",
+        type=Path,
+        default=None,
+        help="Archivo eval_*.jsonl en evals/results/ para auditar con --judge.",
+    )
+    parser.add_argument(
         "--no-save",
         action="store_true",
         help="No guardar archivo JSONL con el detalle de la corrida.",
     )
     return parser
+
+
+def _resolve_eval_file_for_judge(eval_file: Path | None, prompt_version: str) -> Path:
+    if eval_file is not None:
+        return eval_file
+    candidates = sorted(DEFAULT_RESULTS_DIR.glob(f"eval_{prompt_version}_*.jsonl"))
+    if not candidates:
+        raise FileNotFoundError(
+            f"No se encontró ninguna corrida previa para '{prompt_version}' en {DEFAULT_RESULTS_DIR}. "
+            "Corré primero evals.runner o pasá --eval-file."
+        )
+    return candidates[-1]
 
 
 def main() -> int:
@@ -538,6 +677,23 @@ def main() -> int:
 
     args = _build_parser().parse_args()
 
+    if args.judge:
+        target_prompt = args.prompt_version[0] if args.prompt_version else "v2_fewshot"
+        eval_path = _resolve_eval_file_for_judge(args.eval_file, target_prompt)
+        records = load_jsonl(eval_path, required_keys=("query", "answer", "actions"), limit=args.limit)
+        print(f"Auditoría LLM-as-judge cargada: {len(records)} casos desde {eval_path.name}")
+        judge_results = evaluate_with_llm_judge(
+            records=records,
+            provider_name=args.provider,
+            model=args.model,
+            delay_seconds=args.delay,
+        )
+        print_judge_report(judge_results, source_name=eval_path.name)
+        if not args.no_save:
+            saved_path = save_eval_run(judge_results, prefix=f"judge_{eval_path.stem}")
+            print(f"Detalle guardado en: {saved_path}")
+        return 0
+
     if args.adversarial:
         adv_path = (
             args.dataset
@@ -545,11 +701,7 @@ def main() -> int:
             else DEFAULT_ADVERSARIAL_PATH
         )
         cases = load_jsonl(adv_path, limit=args.limit)
-        prompt_ver = (
-            args.prompt_version[0]
-            if args.prompt_version != ["v1_zeroshot"]
-            else "v2_fewshot"
-        )
+        prompt_ver = args.prompt_version[0] if args.prompt_version else "v2_fewshot"
         print(f"Suite adversarial cargada: {len(cases)} casos desde {adv_path}")
         adv_results = evaluate_adversarial(
             cases=cases,
@@ -568,7 +720,8 @@ def main() -> int:
     print(f"Dataset cargado: {len(cases)} casos desde {args.dataset}")
 
     summaries: dict[str, dict[str, Any]] = {}
-    for version in args.prompt_version:
+    prompt_versions = args.prompt_version or ["v1_zeroshot"]
+    for version in prompt_versions:
         results = evaluate_version(
             cases=cases,
             prompt_version=version,

@@ -176,6 +176,18 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
     - Primera llamada (miss): `1,296` tokens, `2.2632s`, `$0.0007452 USD`, `cached=false`, `status="ok"`.
     - Segunda llamada (hit): `0` tokens, `0.0063s` (~359x más rápida), `$0.0 USD`, `cached=true`, `status="cache_hit"`.
 
+### Paso 5.2 — Evaluador LLM-as-judge (`src/judge.py`, `evals/runner.py`)
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - `src/judge.py`: esquema Pydantic `JudgeScore` (escala 1–5 en `answer_quality`, `actions_quality`, `overall_score` y `reasoning`), rúbrica orientada a claridad, utilidad y honestidad operativa, y función `evaluate_with_judge()` con `temperature=0.0`.
+  - Modo `--judge` (y `--eval-file`) en `evals/runner.py` para auditar corridas guardadas en `evals/results/` sin re-ejecutar el clasificador; corrección del default de `--prompt-version` para respetar selección explícita.
+- **Decisiones tomadas:**
+  - **Auditoría sobre corridas guardadas + `temperature=0.0`:** elimina varianza de muestreo en el juez y evita duplicar costos de clasificación al reutilizar los JSONL ya generados.
+  - **Validación de honestidad en `answer`:** la rúbrica penaliza explícitamente borradores que inventan acciones ejecutadas en backend o promesas automáticas.
+- **Verificación realizada:**
+  - Muestra de 10 casos sobre `v1_zeroshot`: `answer_quality=4.80/5.00`, `actions_quality=4.90/5.00`, `score=4.85/5.00` (`5,588` tokens, `$0.003511 USD`), penalizando `id=1` (`ans=3/5`) por prometer resolución/derivación automática.
+  - Muestra de 10 casos sobre `v2_fewshot`: `answer_quality=5.00/5.00`, `actions_quality=5.00/5.00`, `score=5.00/5.00` (`5,385` tokens, `$0.003439 USD`).
+
 <!-- Copiar esta plantilla para cada nuevo paso/commit:
 
 ### Paso X.Y — <Título del paso>
