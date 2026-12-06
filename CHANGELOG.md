@@ -188,6 +188,18 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
   - Muestra de 10 casos sobre `v1_zeroshot`: `answer_quality=4.80/5.00`, `actions_quality=4.90/5.00`, `score=4.85/5.00` (`5,588` tokens, `$0.003511 USD`), penalizando `id=1` (`ans=3/5`) por prometer resolución/derivación automática.
   - Muestra de 10 casos sobre `v2_fewshot`: `answer_quality=5.00/5.00`, `actions_quality=5.00/5.00`, `score=5.00/5.00` (`5,385` tokens, `$0.003439 USD`).
 
+### Paso 5.3 — API HTTP con FastAPI (`src/api.py`, `requirements.txt`)
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - Servicio FastAPI en `src/api.py` exponiendo `GET /health`, `POST /triage` (contrato estricto `TriageResponse` + headers `X-Provider`, `X-Model`, `X-Cached`, `X-Guardrail-Triggered`) y `POST /triage/detailed` (`TriageResult` con metadatos de observabilidad).
+  - Mapeo explícito de errores a códigos HTTP (`400` entrada inválida, `404` prompt inexistente, `502` fallo de proveedor/contrato) y carga de `.env` en el `lifespan`.
+  - Actualización de `requirements.txt` incorporando `fastapi` y `uvicorn`.
+- **Decisiones tomadas:**
+  - **Reutilización directa de `run_triage()`:** la API y la CLI comparten exactamente la misma lógica de guardrails, caché MD5, prompts YAML, cliente LLM y registro en `data/metrics.jsonl`, evitando divergencias.
+  - **Dos rutas (`POST /triage` y `POST /triage/detailed`):** mantiene el cuerpo del endpoint principal estrictamente alineado al contrato `{answer, confidence, category, actions}` sin romper consumidores externos, mientras expone metadatos completos para monitoreo en `/triage/detailed`.
+- **Verificación realizada:**
+  - Pruebas con `fastapi.testclient.TestClient`: `GET /health` (`200`), `POST /triage` (`200`, categoría `billing`, JSON válido del contrato) y `POST /triage/detailed` frente a ataque de exfiltración (`200`, bloqueado por `EXFILTRATION_SYSTEM_PROMPT` con `0` tokens y `$0.0 USD`).
+
 <!-- Copiar esta plantilla para cada nuevo paso/commit:
 
 ### Paso X.Y — <Título del paso>
