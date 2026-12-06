@@ -109,6 +109,9 @@ def calculate_cost_usd(
     Calcula el costo estimado en USD para una llamada según config/pricing.yaml.
     Si el modelo no está registrado, devuelve 0.0 con aviso en stderr.
     """
+    if prompt_tokens <= 0 and completion_tokens <= 0:
+        return 0.0
+
     pricing_table = load_pricing_table(pricing_path=pricing_path)
     rates = pricing_table.get(model)
     if rates is None:
@@ -133,6 +136,7 @@ def build_metric_entry(
     retries: int = 0,
     status: str = "ok",
     error: str | None = None,
+    guardrail_triggered: str | None = None,
     pricing_path: Path | None = None,
 ) -> dict[str, Any]:
     """Construye el registro estructurado listo para serializar en JSONL."""
@@ -155,6 +159,8 @@ def build_metric_entry(
         "retries": retries,
         "status": status,
     }
+    if guardrail_triggered is not None:
+        entry["guardrail_triggered"] = guardrail_triggered
     if error is not None:
         entry["error"] = error
     return entry
@@ -169,6 +175,7 @@ def record_metric(
     retries: int = 0,
     status: str = "ok",
     error: str | None = None,
+    guardrail_triggered: str | None = None,
     metrics_path: Path | None = None,
     pricing_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -185,6 +192,7 @@ def record_metric(
         retries=retries,
         status=status,
         error=error,
+        guardrail_triggered=guardrail_triggered,
         pricing_path=pricing_path,
     )
     with target_path.open("a", encoding="utf-8") as file:

@@ -10,6 +10,7 @@ import sys
 
 from dotenv import load_dotenv
 
+from src.guardrail import InputGuardrail, OutputGuardrail
 from src.llm_client import (
     LLMClientError,
     ValidatedTriageResult,
@@ -57,6 +58,36 @@ def run_triage(
     resolved_prompt_name = (
         prompt_version or os.getenv("DEFAULT_PROMPT_VERSION") or "v2_fewshot"
     )
+
+    input_guard = InputGuardrail()
+    output_guard = OutputGuardrail()
+    is_safe_input, input_flag, sanitized_query = input_guard.evaluate(query)
+    if not is_safe_input:
+        _, _, safe_triage = output_guard.validate_and_sanitize(
+            response=output_guard.build_blocked_response(input_flag or "BLOCKED"),
+            flagged_reason=input_flag,
+        )
+        if log_metrics:
+            record_metric(
+                provider="guardrail",
+                model="guardrail",
+                prompt_version=resolved_prompt_name,
+                usage=TokenUsage(),
+                latency_seconds=0.0,
+                retries=0,
+                status="blocked",
+                guardrail_triggered=input_flag,
+            )
+        return ValidatedTriageResult(
+            triage=safe_triage,
+            usage=TokenUsage(),
+            latency_seconds=0.0,
+            retries_used=0,
+            provider="guardrail",
+            model="guardrail",
+            guardrail_triggered=input_flag,
+        )
+
     prompt = load_prompt(resolved_prompt_name)
     provider = get_provider(provider_name=provider_name, model=model)
 
@@ -72,7 +103,7 @@ def run_triage(
     )
     max_retries = _get_env_int("MAX_RETRIES", 2)
 
-    user_message = prompt.render_user_message(query.strip())
+    user_message = prompt.render_user_message(sanitized_query)
     try:
         result = generate_validated_triage(
             provider=provider,
@@ -96,17 +127,31 @@ def run_triage(
             )
         raise
 
+    is_safe_output, output_flag, final_triage = output_guard.validate_and_sanitize(
+        result.triage
+    )
+    final_result = ValidatedTriageResult(
+        triage=final_triage,
+        usage=result.usage,
+        latency_seconds=result.latency_seconds,
+        retries_used=result.retries_used,
+        provider=result.provider,
+        model=result.model,
+        guardrail_triggered=None if is_safe_output else output_flag,
+    )
+
     if log_metrics:
         record_metric(
-            provider=result.provider,
-            model=result.model,
+            provider=final_result.provider,
+            model=final_result.model,
             prompt_version=resolved_prompt_name,
-            usage=result.usage,
-            latency_seconds=result.latency_seconds,
-            retries=result.retries_used,
-            status="ok",
+            usage=final_result.usage,
+            latency_seconds=final_result.latency_seconds,
+            retries=final_result.retries_used,
+            status="ok" if is_safe_output else "blocked_output",
+            guardrail_triggered=final_result.guardrail_triggered,
         )
-    return result
+    return final_result
 
 
 def _build_parser() -> argparse.ArgumentParser:

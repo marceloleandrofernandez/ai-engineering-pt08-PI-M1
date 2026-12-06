@@ -61,6 +61,7 @@ class ValidatedTriageResult:
     retries_used: int
     provider: str
     model: str
+    guardrail_triggered: str | None = None
 
 
 class LLMProvider(ABC):
