@@ -94,24 +94,30 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
 ### Paso 3.1 — Dataset etiquetado de evaluación (`evals/dataset.jsonl`)
 - **Fecha:** 2026-12-06
 - **Implementado:**
-  - Dataset en `evals/dataset.jsonl` con 40 tickets simulados y etiquetados para Nubbix LATAM (`10` por categoría: `billing`, `technical`, `account`, `other`), sin reutilizar ejemplos ilustrativos de la consigna.
-  - Cada registro incluye `id`, `query`, `expected_category`, `difficulty` (`easy`: 25, `hard`: 15) y `notes` con el criterio de etiquetado.
-- **Decisiones tomadas:**
-  - **Balance parejo entre categorías (`10/10/10/10`):** evita que el accuracy global oculte bajo rendimiento en una categoría minoritaria.
-  - **Proporción alta de casos `hard` (37.5%):** incluye mensajes cortos con typos, lenguaje coloquial y casos frontera (ej. error técnico al intentar descargar una factura → `technical`, consulta preventa mencionando factura A → `other`), definidos antes de ejecutar las evaluaciones para diferenciar versiones de prompts.
-- **Verificación realizada:**
-  - Validación de sintaxis JSON línea por línea, conteo total (`40` casos) y distribución exacta por categoría (`10` c/u) y dificultad (`25 easy`, `15 hard`).
-
-### Paso 3.1 — Dataset etiquetado de evaluación (`evals/dataset.jsonl`)
-- **Fecha:** 2026-12-06
-- **Implementado:**
   - Creación de `evals/dataset.jsonl` con 40 tickets sintéticos en español LATAM etiquetados con `id`, `query`, `expected_category`, `difficulty` (`easy` / `hard`) y `notes`.
 - **Decisiones tomadas:**
-  - **Balance estricto por categoría (10 casos c/u):** asegura que el accuracy global no quede sesgado por una sola clase y que el desglose por categoría sea estadísticamente comparable.
+  - **Balance estricto por categoría (10 casos c/u):** asegura que el accuracy global no quede sesgado por una sola clase y que el desglose por categoría sea comparable.
   - **Cobertura deliberada de casos difíciles (15 `hard` vs 25 `easy`):** se incluyeron mensajes cortos informales con typos y casos frontera decididos de antemano (`billing` vs `technical` en errores de descarga/timbrado, `other` vs `billing` en preventa, `technical` vs `account` en activación/401) para diferenciar versiones de prompts en los evals.
   - **Sin copiar ejemplos de la consigna:** los 8 casos ilustrativos fueron reemplazados por consultas originales para evitar sobreajuste en las pruebas.
 - **Verificación realizada:**
-  - Validación de formato JSONL y conteo por script: `40` líneas válidas (`billing`: 10, `technical`: 10, `account`: 10, `other`: 10; `easy`: 25, `hard`: 15).
+  - Validación de formato JSONL y conteo: `40` líneas válidas (`billing`: 10, `technical`: 10, `account`: 10, `other`: 10; `easy`: 25, `hard`: 15).
+
+### Paso 3.2 — Suite de evals ejecutable y baseline v1 (`evals/runner.py`, `src/llm_client.py`)
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - Script ejecutable `evals/runner.py` (sin frameworks de testing externos) con métricas globales, por categoría, por dificultad, chequeo de umbral mínimo (`75%`), tasa de contrato válido, costo total y costo por acierto (`$/Acierto`).
+  - Mejora en `GeminiProvider` (`src/llm_client.py`) para parsear `retryDelay` ante `429 RESOURCE_EXHAUSTED` del Free Tier (15 RPM).
+- **Decisiones tomadas:**
+  - **Separar logs de evals (`evals/results/*.jsonl`) de `data/metrics.jsonl`:** evita contaminar el log operativo de la CLI con corridas masivas de evaluación y conserva cada corrida versionada para auditoría.
+  - **Umbral mínimo por categoría (`0.75`):** detecta regresiones ocultas en categorías puntuales aunque el promedio global sea alto.
+  - **Pausa configurable `--delay` + parseo de `retryDelay`:** permite correr las 40 pruebas sobre el Free Tier de Gemini (`15 RPM`) sin fallos transitorios por cuota.
+- **Verificación realizada:**
+  - Baseline completo `python -m evals.runner --prompt-version v1_zeroshot --delay 4.1`:
+    - Score global: `39/40` (`97.5%`), contratos válidos `40/40` (`100.0%`), `0` retries.
+    - Por categoría: `billing 100%`, `technical 90%`, `account 100%`, `other 100%`.
+    - Por dificultad: `easy 100%`, `hard 93.3%`.
+    - Consumo: `19,831` tokens, latencia promedio `1.48s`, costo total `$0.020183 USD` (`$0.000518` por acierto).
+    - Único fallo detectado: `id=36 [hard]` (enlace de activación de usuario con error `404` clasificado como `account` en lugar de `technical`).
 
 <!-- Copiar esta plantilla para cada nuevo paso/commit:
 

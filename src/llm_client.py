@@ -147,11 +147,23 @@ class GeminiProvider(LLMProvider):
 
             if attempt == self.max_api_retries:
                 break
-            time.sleep(2**attempt)
+            wait_seconds = self._extract_retry_delay_seconds(last_error, default_seconds=float(2**attempt))
+            time.sleep(wait_seconds)
 
         raise LLMProviderError(
             f"Gemini falló tras {self.max_api_retries + 1} intentos de API: {last_error}"
         ) from last_error
+
+    @staticmethod
+    def _extract_retry_delay_seconds(exc: Exception, default_seconds: float) -> float:
+        """Lee el tiempo de espera sugerido por Gemini en errores 429 (con tope de 65s)."""
+        message = str(exc)
+        match = re.search(r"retry in (\d+(?:\.\d+)?)s", message, re.IGNORECASE) or re.search(
+            r"'retryDelay':\s*'(\d+(?:\.\d+)?)s'", message
+        )
+        if not match:
+            return default_seconds
+        return min(float(match.group(1)) + 1.0, 65.0)
 
     @staticmethod
     def _extract_usage(response: Any) -> TokenUsage:

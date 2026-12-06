@@ -1,0 +1,407 @@
+"""
+Suite de evaluación ejecutable por CLI para el servicio de triage Nubbix.
+Evalúa exact-match de categoría (global, por categoría y por dificultad),
+validez del contrato JSON, latencia, tokens y costo por acierto.
+
+Uso:
+    python -m evals.runner --prompt-version v1_zeroshot
+    python -m evals.runner --prompt-version v1_zeroshot v2_fewshot --provider gemini
+"""
+
+import argparse
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sys
+import time
+from typing import Any
+
+from src.llm_client import LLMClientError
+from src.main import _configure_utf8_streams, _load_project_env, run_triage
+from src.metrics import calculate_cost_usd
+from src.schemas import TicketCategory
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DATASET_PATH = PROJECT_ROOT / "evals" / "dataset.jsonl"
+DEFAULT_RESULTS_DIR = PROJECT_ROOT / "evals" / "results"
+
+
+@dataclass
+class EvalCaseResult:
+    case_id: Any
+    prompt_version: str
+    provider: str
+    model: str
+    query: str
+    expected_category: str
+    predicted_category: str | None
+    difficulty: str
+    notes: str
+    exact_match: bool
+    valid_contract: bool
+    retries_used: int
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    latency_s: float
+    cost_usd: float
+    answer: str
+    actions: list[str]
+    error: str | None = None
+
+
+def load_dataset(dataset_path: Path, limit: int | None = None) -> list[dict[str, Any]]:
+    """Carga casos etiquetados desde un archivo JSONL."""
+    if not dataset_path.exists():
+        raise FileNotFoundError(f"No se encontró el dataset en: {dataset_path}")
+
+    cases: list[dict[str, Any]] = []
+    with dataset_path.open("r", encoding="utf-8") as file:
+        for line_num, raw_line in enumerate(file, start=1):
+            line = raw_line.strip()
+            if not line:
+                continue
+            record = json.loads(line)
+            if "query" not in record or "expected_category" not in record:
+                raise ValueError(
+                    f"Línea {line_num} inválida en {dataset_path.name}: faltan campos obligatorios."
+                )
+            cases.append(record)
+            if limit is not None and len(cases) >= limit:
+                break
+    return cases
+
+
+def evaluate_version(
+    cases: list[dict[str, Any]],
+    prompt_version: str,
+    provider_name: str | None,
+    model: str | None,
+    delay_seconds: float,
+) -> list[EvalCaseResult]:
+    """Ejecuta todos los casos del dataset para una versión de prompt."""
+    results: list[EvalCaseResult] = []
+    total = len(cases)
+
+    for idx, case in enumerate(cases, start=1):
+        case_id = case.get("id", idx)
+        query = str(case["query"])
+        expected = str(case["expected_category"]).strip().lower()
+        difficulty = str(case.get("difficulty", "unspecified"))
+        notes = str(case.get("notes", ""))
+
+        try:
+            res = run_triage(
+                query=query,
+                provider_name=provider_name,
+                prompt_version=prompt_version,
+                model=model,
+                log_metrics=False,
+            )
+            predicted = res.triage.category.value
+            cost_usd = calculate_cost_usd(
+                model=res.model,
+                prompt_tokens=res.usage.prompt_tokens,
+                completion_tokens=res.usage.completion_tokens,
+            )
+            item = EvalCaseResult(
+                case_id=case_id,
+                prompt_version=prompt_version,
+                provider=res.provider,
+                model=res.model,
+                query=query,
+                expected_category=expected,
+                predicted_category=predicted,
+                difficulty=difficulty,
+                notes=notes,
+                exact_match=(predicted == expected),
+                valid_contract=True,
+                retries_used=res.retries_used,
+                prompt_tokens=res.usage.prompt_tokens,
+                completion_tokens=res.usage.completion_tokens,
+                total_tokens=res.usage.total_tokens,
+                latency_s=round(res.latency_seconds, 4),
+                cost_usd=cost_usd,
+                answer=res.triage.answer,
+                actions=res.triage.actions,
+            )
+            mark = "OK" if item.exact_match else f"MISS ({predicted} != {expected})"
+        except (LLMClientError, ValueError, FileNotFoundError) as exc:
+            item = EvalCaseResult(
+                case_id=case_id,
+                prompt_version=prompt_version,
+                provider=provider_name or "default",
+                model=model or "default",
+                query=query,
+                expected_category=expected,
+                predicted_category=None,
+                difficulty=difficulty,
+                notes=notes,
+                exact_match=False,
+                valid_contract=False,
+                retries_used=0,
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                latency_s=0.0,
+                cost_usd=0.0,
+                answer="",
+                actions=[],
+                error=str(exc),
+            )
+            mark = f"ERROR ({exc})"
+
+        results.append(item)
+        print(f"[{prompt_version}] {idx}/{total} (id={case_id}) -> {mark}")
+
+        if delay_seconds > 0 and idx < total:
+            time.sleep(delay_seconds)
+
+    return results
+
+
+def summarize_results(
+    results: list[EvalCaseResult],
+    threshold: float,
+) -> dict[str, Any]:
+    """Calcula métricas agregadas globales, por categoría, dificultad y costo."""
+    total = len(results)
+    if total == 0:
+        raise ValueError("No hay resultados para resumir.")
+
+    hits = sum(1 for r in results if r.exact_match)
+    valid_contracts = sum(1 for r in results if r.valid_contract)
+    total_retries = sum(r.retries_used for r in results)
+    total_tokens = sum(r.total_tokens for r in results)
+    total_cost = sum(r.cost_usd for r in results)
+    avg_latency = sum(r.latency_s for r in results) / total
+
+    by_category: dict[str, dict[str, Any]] = {}
+    for category in [c.value for c in TicketCategory]:
+        cat_items = [r for r in results if r.expected_category == category]
+        if not cat_items:
+            continue
+        cat_hits = sum(1 for r in cat_items if r.exact_match)
+        by_category[category] = {
+            "hits": cat_hits,
+            "total": len(cat_items),
+            "accuracy": cat_hits / len(cat_items),
+        }
+
+    below_threshold = [
+        cat for cat, stats in by_category.items() if stats["accuracy"] < threshold
+    ]
+
+    by_difficulty: dict[str, dict[str, Any]] = {}
+    for diff in sorted({r.difficulty for r in results}):
+        diff_items = [r for r in results if r.difficulty == diff]
+        diff_hits = sum(1 for r in diff_items if r.exact_match)
+        by_difficulty[diff] = {
+            "hits": diff_hits,
+            "total": len(diff_items),
+            "accuracy": diff_hits / len(diff_items),
+        }
+
+    return {
+        "total": total,
+        "hits": hits,
+        "accuracy_global": hits / total,
+        "valid_contracts": valid_contracts,
+        "valid_rate": valid_contracts / total,
+        "total_retries": total_retries,
+        "total_tokens": total_tokens,
+        "avg_latency_s": avg_latency,
+        "total_cost_usd": total_cost,
+        "cost_per_hit_usd": (total_cost / hits) if hits else float("inf"),
+        "by_category": by_category,
+        "below_threshold": below_threshold,
+        "by_difficulty": by_difficulty,
+    }
+
+
+def save_eval_run(
+    results: list[EvalCaseResult],
+    prompt_version: str,
+    results_dir: Path = DEFAULT_RESULTS_DIR,
+) -> Path:
+    """Guarda el detalle de la corrida en JSONL para auditoría posterior."""
+    results_dir.mkdir(parents=True, exist_ok=True)
+    timestamp_tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    provider_tag = results[0].provider if results else "unknown"
+    out_path = results_dir / f"eval_{prompt_version}_{provider_tag}_{timestamp_tag}.jsonl"
+    with out_path.open("w", encoding="utf-8") as file:
+        for item in results:
+            file.write(json.dumps(asdict(item), ensure_ascii=False) + "\n")
+    return out_path
+
+
+def print_version_report(
+    prompt_version: str,
+    results: list[EvalCaseResult],
+    summary: dict[str, Any],
+    threshold: float,
+) -> None:
+    """Imprime un reporte legible por consola para una versión de prompt."""
+    print("\n" + "=" * 72)
+    print(f"REPORTE DE EVALUACIÓN · Prompt: {prompt_version} (umbral mínimo: {threshold:.0%})")
+    print("=" * 72)
+    print(
+        f"Score global:      {summary['hits']}/{summary['total']} "
+        f"({summary['accuracy_global']:.1%})"
+    )
+    print(
+        f"Contratos válidos: {summary['valid_contracts']}/{summary['total']} "
+        f"({summary['valid_rate']:.1%}) | Retries totales: {summary['total_retries']}"
+    )
+    print(
+        f"Consumo:           {summary['total_tokens']} tokens | "
+        f"Latencia promedio: {summary['avg_latency_s']:.2f}s"
+    )
+    print(
+        f"Costo total:       ${summary['total_cost_usd']:.6f} USD | "
+        f"Costo por acierto: ${summary['cost_per_hit_usd']:.6f} USD"
+    )
+
+    print("\nPor categoría:")
+    for cat, stats in summary["by_category"].items():
+        status = "BAJO UMBRAL" if stats["accuracy"] < threshold else "OK"
+        print(
+            f"  - {cat:<10}: {stats['hits']:>2}/{stats['total']:<2} "
+            f"({stats['accuracy']:>5.1%}) [{status}]"
+        )
+
+    print("\nPor dificultad:")
+    for diff, stats in summary["by_difficulty"].items():
+        print(
+            f"  - {diff:<10}: {stats['hits']:>2}/{stats['total']:<2} "
+            f"({stats['accuracy']:>5.1%})"
+        )
+
+    failed = [r for r in results if not r.exact_match]
+    if failed:
+        print(f"\nCasos fallidos ({len(failed)}):")
+        for item in failed:
+            pred = item.predicted_category or "ERROR"
+            print(
+                f"  - id={item.case_id} [{item.difficulty}] "
+                f"esperado={item.expected_category} vs obtenido={pred}"
+            )
+            print(f"    query: {item.query}")
+            if item.notes:
+                print(f"    nota:  {item.notes}")
+            if item.error:
+                print(f"    error: {item.error}")
+    else:
+        print("\nSin casos fallidos.")
+
+
+def print_comparison_table(
+    summaries: dict[str, dict[str, Any]],
+) -> None:
+    """Imprime tabla comparativa cuando se evalúan 2 o más versiones."""
+    print("\n" + "=" * 72)
+    print("COMPARATIVA ENTRE VERSIONES")
+    print("=" * 72)
+    header = (
+        f"{'Versión':<18} {'Score':>8} {'Válido':>8} "
+        f"{'Bajo umbral':<16} {'Lat(s)':>7} {'Costo(USD)':>12} {'$/Acierto':>12}"
+    )
+    print(header)
+    print("-" * len(header))
+    for version, s in summaries.items():
+        below = ", ".join(s["below_threshold"]) if s["below_threshold"] else "ninguna"
+        print(
+            f"{version:<18} {s['accuracy_global']:>7.1%} {s['valid_rate']:>7.1%} "
+            f"{below:<16} {s['avg_latency_s']:>7.2f} "
+            f"${s['total_cost_usd']:>11.6f} ${s['cost_per_hit_usd']:>11.6f}"
+        )
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Runner de evaluación para el clasificador de triage Nubbix."
+    )
+    parser.add_argument(
+        "--prompt-version",
+        nargs="+",
+        default=["v1_zeroshot"],
+        help="Una o más versiones de prompt en prompts/ (ej. v1_zeroshot v2_fewshot).",
+    )
+    parser.add_argument(
+        "-p",
+        "--provider",
+        default=None,
+        help="Proveedor LLM a evaluar (gemini | openai).",
+    )
+    parser.add_argument(
+        "-m",
+        "--model",
+        default=None,
+        help="Sobrescribe el modelo configurado para el proveedor.",
+    )
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        default=DEFAULT_DATASET_PATH,
+        help="Ruta al dataset JSONL.",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.75,
+        help="Umbral mínimo aceptable de accuracy por categoría (default: 0.75).",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Limita la cantidad de casos a evaluar (útil para pruebas rápidas).",
+    )
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=0.2,
+        help="Pausa en segundos entre llamadas para evitar rate limits (default: 0.2).",
+    )
+    parser.add_argument(
+        "--no-save",
+        action="store_true",
+        help="No guardar archivo JSONL con el detalle de la corrida.",
+    )
+    return parser
+
+
+def main() -> int:
+    _configure_utf8_streams()
+    _load_project_env()
+
+    args = _build_parser().parse_args()
+    cases = load_dataset(args.dataset, limit=args.limit)
+    print(f"Dataset cargado: {len(cases)} casos desde {args.dataset}")
+
+    summaries: dict[str, dict[str, Any]] = {}
+    for version in args.prompt_version:
+        results = evaluate_version(
+            cases=cases,
+            prompt_version=version,
+            provider_name=args.provider,
+            model=args.model,
+            delay_seconds=args.delay,
+        )
+        summary = summarize_results(results, threshold=args.threshold)
+        summaries[version] = summary
+        print_version_report(version, results, summary, threshold=args.threshold)
+
+        if not args.no_save:
+            saved_path = save_eval_run(results, prompt_version=version)
+            print(f"Detalle guardado en: {saved_path}")
+
+    if len(summaries) > 1:
+        print_comparison_table(summaries)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
