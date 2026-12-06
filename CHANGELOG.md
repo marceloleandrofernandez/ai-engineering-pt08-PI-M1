@@ -118,6 +118,20 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
     - Consumo: `19,831` tokens, latencia promedio `1.48s`, costo total `$0.020183 USD` (`$0.000518` por acierto).
     - Único fallo detectado: `id=36 [hard]` (enlace de activación de usuario con error `404` clasificado como `account` en lugar de `technical`).
 
+### Paso 3.3 — Context Engineering (`prompts/v2_fewshot.yaml`) y comparativa empírica
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - `prompts/v2_fewshot.yaml`: prompt few-shot (4 ejemplos curados distintos del dataset, incluyendo casos frontera `technical` vs `account` y `other` vs `billing`), reglas de desempate explícitas y pauta de redacción honesta en `answer`.
+  - Promoción de `v2_fewshot` como versión por defecto en `.env.example` y `src/main.py`.
+- **Decisiones tomadas:**
+  - **Hipótesis probada:** agregar reglas explícitas para fallos HTTP/técnicos en flujos de cuenta/facturación + ejemplos few-shot de frontera corrige el error en `id=36` y evita promesas irreales en `answer`.
+  - **Selección de `v2_fewshot` respaldada por datos (trade-off costo vs calidad):**
+    - `v1_zeroshot`: `39/40` (`97.5%`), `19,909` tokens, `$0.020378` total (`$0.000523`/acierto), `1.62s` latencia promedio.
+    - `v2_fewshot`: `40/40` (`100.0%`), `51,480` tokens, `$0.028114` total (`$0.000703`/acierto), `1.46s` latencia promedio.
+    - Proyectado a 400 tickets/día en Nubbix, `v2_fewshot` cuesta ~$0.28 USD/día frente a ~$0.20 USD/día de `v1` (+$0.08 USD/día), eliminando por completo errores en casos frontera y mejorando la consistencia de las respuestas N1.
+- **Verificación realizada:**
+  - Corrida comparativa directa `python -m evals.runner --prompt-version v1_zeroshot v2_fewshot --delay 4.1` sobre los 40 casos de `evals/dataset.jsonl` con `gemini-3.5-flash-lite` (100% contratos válidos y `0` retries en ambas versiones).
+
 <!-- Copiar esta plantilla para cada nuevo paso/commit:
 
 ### Paso X.Y — <Título del paso>

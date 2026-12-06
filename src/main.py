@@ -55,7 +55,7 @@ def run_triage(
         raise ValueError("La consulta no puede estar vacía.")
 
     resolved_prompt_name = (
-        prompt_version or os.getenv("DEFAULT_PROMPT_VERSION") or "v1_zeroshot"
+        prompt_version or os.getenv("DEFAULT_PROMPT_VERSION") or "v2_fewshot"
     )
     prompt = load_prompt(resolved_prompt_name)
     provider = get_provider(provider_name=provider_name, model=model)
