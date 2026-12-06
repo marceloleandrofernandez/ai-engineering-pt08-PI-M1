@@ -35,6 +35,19 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
   - Prueba positiva con `TriageResponse(...).model_dump_json()` devolviendo el JSON esperado `{answer, confidence, category, actions}`.
   - Prueba negativa validando `ValidationError` ante 4 casos inválidos: categoría inexistente (`ventas`), confianza fuera de rango (`1.5`), `answer` de solo espacios y `actions` con strings vacíos.
 
+### Paso 1.2 — Prompt v1 zero-shot en YAML y loader (`prompts/v1_zeroshot.yaml`, `src/prompt_loader.py`)
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - `prompts/v1_zeroshot.yaml`: definición de rol (soporte N1 de Nubbix), criterios de las 4 categorías (`billing`, `technical`, `account`, `other`), contrato JSON esperado, `user_template` delimitado e hiperparámetros (`temperature: 0.1`, `max_tokens: 300`).
+  - `src/prompt_loader.py`: `PromptTemplate` (dataclass inmutable) y `load_prompt()` con validación de estructura del YAML y resolución de rutas relativa al proyecto.
+- **Decisiones tomadas:**
+  - **Prompts fuera del código en YAML:** permite versionar y comparar estrategias de prompting sin modificar la lógica Python; cada archivo declara sus propios parámetros de generación (`temperature`, `max_tokens`).
+  - **Render seguro con `.replace("{query}", query)`:** se evita `str.format()` para no fallar ante llaves literales (`{500}`, JSON pegados) dentro de tickets reales.
+  - **Delimitación del input con `<ticket>...</ticket>`:** separa explícitamente datos del usuario frente a instrucciones del sistema y evita colisiones con comillas en el texto del cliente.
+  - **Temperatura inicial `0.1`:** prioriza consistencia y determinismo en la clasificación de categorías y formato JSON por sobre creatividad.
+- **Verificación realizada:**
+  - Carga de `v1_zeroshot.yaml` con `load_prompt("v1_zeroshot")` verificando metadatos, parámetros (`0.1`, `300`) y renderizado seguro con caracteres especiales (`{500}`, comillas).
+
 <!-- Copiar esta plantilla para cada nuevo paso/commit:
 
 ### Paso X.Y — <Título del paso>
