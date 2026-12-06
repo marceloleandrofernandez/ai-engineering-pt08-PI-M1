@@ -91,6 +91,28 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
   - Ejecución de la CLI contra `gemini-3.5-flash-lite` generando registro válido en `data/metrics.jsonl` (`prompt_tokens=326`, `completion_tokens=151`, `total_tokens=477`, `latency_s=3.2551`, `cost_usd=0.0004753`).
   - Auditoría manual de la fórmula: `(326 / 1_000_000) * 0.30 + (151 / 1_000_000) * 2.50 = 0.0004753`.
 
+### Paso 3.1 — Dataset etiquetado de evaluación (`evals/dataset.jsonl`)
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - Dataset en `evals/dataset.jsonl` con 40 tickets simulados y etiquetados para Nubbix LATAM (`10` por categoría: `billing`, `technical`, `account`, `other`), sin reutilizar ejemplos ilustrativos de la consigna.
+  - Cada registro incluye `id`, `query`, `expected_category`, `difficulty` (`easy`: 25, `hard`: 15) y `notes` con el criterio de etiquetado.
+- **Decisiones tomadas:**
+  - **Balance parejo entre categorías (`10/10/10/10`):** evita que el accuracy global oculte bajo rendimiento en una categoría minoritaria.
+  - **Proporción alta de casos `hard` (37.5%):** incluye mensajes cortos con typos, lenguaje coloquial y casos frontera (ej. error técnico al intentar descargar una factura → `technical`, consulta preventa mencionando factura A → `other`), definidos antes de ejecutar las evaluaciones para diferenciar versiones de prompts.
+- **Verificación realizada:**
+  - Validación de sintaxis JSON línea por línea, conteo total (`40` casos) y distribución exacta por categoría (`10` c/u) y dificultad (`25 easy`, `15 hard`).
+
+### Paso 3.1 — Dataset etiquetado de evaluación (`evals/dataset.jsonl`)
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - Creación de `evals/dataset.jsonl` con 40 tickets sintéticos en español LATAM etiquetados con `id`, `query`, `expected_category`, `difficulty` (`easy` / `hard`) y `notes`.
+- **Decisiones tomadas:**
+  - **Balance estricto por categoría (10 casos c/u):** asegura que el accuracy global no quede sesgado por una sola clase y que el desglose por categoría sea estadísticamente comparable.
+  - **Cobertura deliberada de casos difíciles (15 `hard` vs 25 `easy`):** se incluyeron mensajes cortos informales con typos y casos frontera decididos de antemano (`billing` vs `technical` en errores de descarga/timbrado, `other` vs `billing` en preventa, `technical` vs `account` en activación/401) para diferenciar versiones de prompts en los evals.
+  - **Sin copiar ejemplos de la consigna:** los 8 casos ilustrativos fueron reemplazados por consultas originales para evitar sobreajuste en las pruebas.
+- **Verificación realizada:**
+  - Validación de formato JSONL y conteo por script: `40` líneas válidas (`billing`: 10, `technical`: 10, `account`: 10, `other`: 10; `easy`: 25, `hard`: 15).
+
 <!-- Copiar esta plantilla para cada nuevo paso/commit:
 
 ### Paso X.Y — <Título del paso>
