@@ -48,6 +48,23 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
 - **Verificación realizada:**
   - Carga de `v1_zeroshot.yaml` con `load_prompt("v1_zeroshot")` verificando metadatos, parámetros (`0.1`, `300`) y renderizado seguro con caracteres especiales (`{500}`, comillas).
 
+### Pasos 1.3 y 2.1 — Cliente LLM multi-proveedor (Gemini + OpenAI) y retry de contrato (`src/llm_client.py`)
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - Abstracción `LLMProvider` (`ABC`) y respuesta normalizada `LLMRawResponse` en `src/llm_client.py`.
+  - Implementaciones `GeminiProvider` (`google-genai`, modelo por defecto `gemini-3.5-flash-lite`) y `OpenAIProvider` (`openai`, modelo por defecto `gpt-4o-mini`), más fábrica `get_provider()`.
+  - Extractor defensivo `extract_json_from_text()` con soporte para JSON plano, bloques markdown y `JSONDecoder.raw_decode`.
+  - Orquestador `generate_validated_triage()` con validación Pydantic (`TriageResponse`), reintentos con retroalimentación del error y acumulación real de tokens y latencia.
+  - Actualización de `.env.example` pasando `DEFAULT_PROVIDER=gemini` y separando `GEMINI_MODEL` / `OPENAI_MODEL`.
+- **Decisiones tomadas:**
+  - **Gemini como proveedor principal:** tras verificar la disponibilidad real de cuota en ambas cuentas (OpenAI sin créditos activos en la cuenta de pruebas), se prioriza `gemini-3.5-flash-lite` como default manteniendo `OpenAIProvider` completamente funcional y configurable por `.env` o CLI.
+  - **Separación de reintentos (API vs contrato):** los errores transitorios de red/rate-limit (`429`, `5xx`, timeouts) aplican backoff exponencial en el proveedor, mientras que fallos de autenticación o falta de cuota (`insufficient_quota` / `404`) fallan rápido sin esperar backoff. Aparte, los errores de formato o `ValidationError` reintentan inyectando la causa exacta en el `system_prompt` para guiar al modelo.
+  - **Observabilidad honesta en reintentos:** los tokens y latencia de intentos fallidos también se acumulan en `ValidatedTriageResult`, reflejando el costo real de cada request.
+- **Verificación realizada:**
+  - Simulación con `FakeProvider` (error `confidence=1.8` en intento 1): corrigió en el reintento (`retries_used=1`) acumulando 30 tokens totales.
+  - Llamada real a `GeminiProvider` (`gemini-3.5-flash-lite`) con `v1_zeroshot`: `retries_used=0`, `496` tokens, `2.24s`, JSON válido para categoría `billing`.
+  - Verificación de manejo de error en `OpenAIProvider` ante `429` sin créditos y en `GeminiProvider` ante `404` de modelo no disponible.
+
 <!-- Copiar esta plantilla para cada nuevo paso/commit:
 
 ### Paso X.Y — <Título del paso>
