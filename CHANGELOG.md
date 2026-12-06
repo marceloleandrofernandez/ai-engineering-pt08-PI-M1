@@ -77,6 +77,20 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
   - Ejecución real de la CLI con 4 consultas cubriendo `billing`, `technical`, `account` y `other`, todas devolviendo JSON válido conforme al contrato.
   - Ejecución con consulta vacía (`""`) devolviendo error limpio por `stderr` y salida con código distinto de 0.
 
+### Paso 2.2 — Observabilidad de métricas y pricing externo (`src/metrics.py`, `config/pricing.yaml`, `data/metrics.jsonl`)
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - Tabla de tarifas externalizada en `config/pricing.yaml` (`updated_at`, `ttl_hours: 24`, tarifas por 1M tokens de entrada/salida para modelos de Gemini y OpenAI).
+  - Módulo `src/metrics.py` con carga de tarifas, alerta por `stderr` ante vigencia mayor a 24h, cálculo auditable de `cost_usd` y registro append-only en `data/metrics.jsonl`.
+  - Integración en `src/main.py` dentro de `run_triage()` registrando tanto ejecuciones exitosas (`status="ok"`) como fallos de API/contrato (`status="error"`).
+- **Decisiones tomadas:**
+  - **JSONL append-only sin base de datos:** suficiente para el volumen de Nubbix (~400 tickets/día), legible línea a línea y sin infraestructura adicional.
+  - **Tarifas en YAML en lugar de hardcodearlas en Python:** permite actualizar precios sin modificar código manteniendo el repositorio autocontenido y reproducible; se deja `TODO` para futura sincronización con catálogo remoto + caché local con TTL 24h usando `config/pricing.yaml` como fallback offline.
+  - **Advertencia única por proceso ante tarifas vencidas:** se valida `updated_at` contra `ttl_hours` y se avisa por `stderr` para no contaminar la salida JSON de `stdout`.
+- **Verificación realizada:**
+  - Ejecución de la CLI contra `gemini-3.5-flash-lite` generando registro válido en `data/metrics.jsonl` (`prompt_tokens=326`, `completion_tokens=151`, `total_tokens=477`, `latency_s=3.2551`, `cost_usd=0.0004753`).
+  - Auditoría manual de la fórmula: `(326 / 1_000_000) * 0.30 + (151 / 1_000_000) * 2.50 = 0.0004753`.
+
 <!-- Copiar esta plantilla para cada nuevo paso/commit:
 
 ### Paso X.Y — <Título del paso>

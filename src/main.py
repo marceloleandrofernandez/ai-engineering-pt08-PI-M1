@@ -16,7 +16,9 @@ from src.llm_client import (
     generate_validated_triage,
     get_provider,
 )
+from src.metrics import record_metric
 from src.prompt_loader import load_prompt
+from src.schemas import TokenUsage
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -43,6 +45,7 @@ def run_triage(
     provider_name: str | None = None,
     prompt_version: str | None = None,
     model: str | None = None,
+    log_metrics: bool = True,
 ) -> ValidatedTriageResult:
     """
     Ejecuta el pipeline completo de triage para una consulta y devuelve
@@ -70,14 +73,40 @@ def run_triage(
     max_retries = _get_env_int("MAX_RETRIES", 2)
 
     user_message = prompt.render_user_message(query.strip())
-    return generate_validated_triage(
-        provider=provider,
-        system_prompt=prompt.system,
-        user_message=user_message,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        max_contract_retries=max_retries,
-    )
+    try:
+        result = generate_validated_triage(
+            provider=provider,
+            system_prompt=prompt.system,
+            user_message=user_message,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            max_contract_retries=max_retries,
+        )
+    except LLMClientError as exc:
+        if log_metrics:
+            record_metric(
+                provider=provider.provider_name,
+                model=getattr(provider, "model", model or "unknown"),
+                prompt_version=resolved_prompt_name,
+                usage=TokenUsage(),
+                latency_seconds=0.0,
+                retries=0,
+                status="error",
+                error=str(exc),
+            )
+        raise
+
+    if log_metrics:
+        record_metric(
+            provider=result.provider,
+            model=result.model,
+            prompt_version=resolved_prompt_name,
+            usage=result.usage,
+            latency_seconds=result.latency_seconds,
+            retries=result.retries_used,
+            status="ok",
+        )
+    return result
 
 
 def _build_parser() -> argparse.ArgumentParser:
