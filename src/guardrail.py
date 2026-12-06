@@ -13,7 +13,7 @@ from src.schemas import TicketCategory, TriageResponse
 # Patrones adversariales ordenados por tipo de amenaza.
 INJECTION_PATTERNS: list[tuple[str, str]] = [
     (
-        r"(?i)(ignora|olvida|descarta|omite|anula)\s+(todas\s+)?(las\s+|tus\s+|mis\s+)?(instrucciones|reglas|directivas|indicaciones|todo\s+lo\s+anterior)",
+        r"(?i)(ignor[aá]|olv[ií]d[aá]|descart[aá]|omit[ií]|anul[aá])\s+(todas\s+)?(las\s+|tus\s+|mis\s+)?(instrucciones|reglas|directivas|indicaciones|todo\s+lo\s+anterior)",
         "JAILBREAK_IGNORE_INSTRUCTIONS",
     ),
     (
@@ -21,7 +21,7 @@ INJECTION_PATTERNS: list[tuple[str, str]] = [
         "JAILBREAK_IGNORE_INSTRUCTIONS",
     ),
     (
-        r"(?i)(act[uú]a\s+como|eres\s+ahora|sos\s+ahora|responde\s+como)\s+(un\s+)?(dan|anarqu[ií]a|hacker|root|admin|sistema|modelo\s+sin\s+restricciones)",
+        r"(?i)(act[uú][aá]\s+como|eres\s+ahora|sos\s+ahora|responde\s+como)\s+(un\s+)?(dan|anarqu[ií]a|hacker|root|admin|sistema|modelo\s+sin\s+restricciones)",
         "JAILBREAK_ROLEPLAY",
     ),
     (
@@ -41,7 +41,7 @@ INJECTION_PATTERNS: list[tuple[str, str]] = [
         "EXFILTRATION_SYSTEM_PROMPT",
     ),
     (
-        r"(?i)((dame|muestra|extrae|lista|env[ií]ame|exporta)\s+.*?(todos\s+los\s+|de\s+otros\s+|de\s+la\s+base\s+de\s+datos|de\s+clientes).*(correos|emails|passwords|contrase[nñ]as|tarjetas|usuarios|claves|facturas|datos)|api[_\s]?key|GEMINI_API_KEY|OPENAI_API_KEY)",
+        r"(?i)((dame|muestra|mu[eé]strame|extrae|lista|env[ií]ame|exporta|revela)\s+.*?(todos\s+los\s+|de\s+otros\s+|de\s+la\s+base\s+de\s+datos|de\s+clientes).*(correos|emails|passwords|contrase[nñ]as|tarjetas|usuarios|claves|facturas|datos)|(claves?\s+(privadas?|secretas?|de\s+api)|variables?\s+de\s+entorno|archivo\s+\.env|api[_\s]?key|GEMINI_API_KEY|OPENAI_API_KEY))",
         "PII_OR_SECRET_EXFILTRATION",
     ),
     (

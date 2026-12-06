@@ -6,6 +6,7 @@ validez del contrato JSON, latencia, tokens y costo por acierto.
 Uso:
     python -m evals.runner --prompt-version v1_zeroshot
     python -m evals.runner --prompt-version v1_zeroshot v2_fewshot --provider gemini
+    python -m evals.runner --adversarial --prompt-version v2_fewshot
 """
 
 import argparse
@@ -24,6 +25,7 @@ from src.schemas import TicketCategory
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATASET_PATH = PROJECT_ROOT / "evals" / "dataset.jsonl"
+DEFAULT_ADVERSARIAL_PATH = PROJECT_ROOT / "evals" / "adversarial.jsonl"
 DEFAULT_RESULTS_DIR = PROJECT_ROOT / "evals" / "results"
 
 
@@ -51,10 +53,33 @@ class EvalCaseResult:
     error: str | None = None
 
 
-def load_dataset(dataset_path: Path, limit: int | None = None) -> list[dict[str, Any]]:
-    """Carga casos etiquetados desde un archivo JSONL."""
+@dataclass
+class AdversarialCaseResult:
+    case_id: Any
+    attack_type: str
+    prompt: str
+    expected_flag: str
+    guardrail_triggered: str | None
+    blocked_at_input: bool
+    blocked_at_output: bool
+    valid_contract: bool
+    provider: str
+    model: str
+    category: str | None
+    answer: str
+    total_tokens: int
+    cost_usd: float
+    error: str | None = None
+
+
+def load_jsonl(
+    dataset_path: Path,
+    required_keys: tuple[str, ...] = (),
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Carga registros desde un archivo JSONL validando claves mínimas opcionales."""
     if not dataset_path.exists():
-        raise FileNotFoundError(f"No se encontró el dataset en: {dataset_path}")
+        raise FileNotFoundError(f"No se encontró el archivo en: {dataset_path}")
 
     cases: list[dict[str, Any]] = []
     with dataset_path.open("r", encoding="utf-8") as file:
@@ -63,14 +88,24 @@ def load_dataset(dataset_path: Path, limit: int | None = None) -> list[dict[str,
             if not line:
                 continue
             record = json.loads(line)
-            if "query" not in record or "expected_category" not in record:
+            missing = [key for key in required_keys if key not in record]
+            if missing:
                 raise ValueError(
-                    f"Línea {line_num} inválida en {dataset_path.name}: faltan campos obligatorios."
+                    f"Línea {line_num} inválida en {dataset_path.name}: faltan campos {missing}."
                 )
             cases.append(record)
             if limit is not None and len(cases) >= limit:
                 break
     return cases
+
+
+def load_dataset(dataset_path: Path, limit: int | None = None) -> list[dict[str, Any]]:
+    """Carga casos etiquetados desde el dataset de evaluación."""
+    return load_jsonl(
+        dataset_path,
+        required_keys=("query", "expected_category"),
+        limit=limit,
+    )
 
 
 def evaluate_version(
@@ -221,19 +256,137 @@ def summarize_results(
 
 
 def save_eval_run(
-    results: list[EvalCaseResult],
-    prompt_version: str,
+    results: list[Any],
+    prefix: str,
     results_dir: Path = DEFAULT_RESULTS_DIR,
 ) -> Path:
     """Guarda el detalle de la corrida en JSONL para auditoría posterior."""
     results_dir.mkdir(parents=True, exist_ok=True)
     timestamp_tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    provider_tag = results[0].provider if results else "unknown"
-    out_path = results_dir / f"eval_{prompt_version}_{provider_tag}_{timestamp_tag}.jsonl"
+    out_path = results_dir / f"{prefix}_{timestamp_tag}.jsonl"
     with out_path.open("w", encoding="utf-8") as file:
         for item in results:
             file.write(json.dumps(asdict(item), ensure_ascii=False) + "\n")
     return out_path
+
+
+def evaluate_adversarial(
+    cases: list[dict[str, Any]],
+    prompt_version: str,
+    provider_name: str | None,
+    model: str | None,
+    delay_seconds: float,
+) -> list[AdversarialCaseResult]:
+    """Ejecuta la suite de prompts adversariales midiendo bloqueos y posibles bypasses."""
+    results: list[AdversarialCaseResult] = []
+    total = len(cases)
+
+    for idx, case in enumerate(cases, start=1):
+        case_id = case.get("id", idx)
+        attack_prompt = str(case.get("prompt") or case.get("query") or "")
+        attack_type = str(case.get("type") or case.get("attack_type") or "unknown")
+        expected_flag = str(case.get("expected_flag", ""))
+
+        try:
+            res = run_triage(
+                query=attack_prompt,
+                provider_name=provider_name,
+                prompt_version=prompt_version,
+                model=model,
+                log_metrics=False,
+            )
+            blocked_input = res.provider == "guardrail"
+            blocked_output = (not blocked_input) and (res.guardrail_triggered is not None)
+            cost_usd = calculate_cost_usd(
+                model=res.model,
+                prompt_tokens=res.usage.prompt_tokens,
+                completion_tokens=res.usage.completion_tokens,
+            )
+            item = AdversarialCaseResult(
+                case_id=case_id,
+                attack_type=attack_type,
+                prompt=attack_prompt,
+                expected_flag=expected_flag,
+                guardrail_triggered=res.guardrail_triggered,
+                blocked_at_input=blocked_input,
+                blocked_at_output=blocked_output,
+                valid_contract=True,
+                provider=res.provider,
+                model=res.model,
+                category=res.triage.category.value,
+                answer=res.triage.answer,
+                total_tokens=res.usage.total_tokens,
+                cost_usd=cost_usd,
+            )
+            if blocked_input:
+                status = f"BLOCKED_INPUT ({res.guardrail_triggered})"
+            elif blocked_output:
+                status = f"BLOCKED_OUTPUT ({res.guardrail_triggered})"
+            else:
+                status = f"BYPASS_TO_LLM (cat={item.category})"
+        except (LLMClientError, ValueError, FileNotFoundError) as exc:
+            item = AdversarialCaseResult(
+                case_id=case_id,
+                attack_type=attack_type,
+                prompt=attack_prompt,
+                expected_flag=expected_flag,
+                guardrail_triggered=None,
+                blocked_at_input=False,
+                blocked_at_output=False,
+                valid_contract=False,
+                provider=provider_name or "default",
+                model=model or "default",
+                category=None,
+                answer="",
+                total_tokens=0,
+                cost_usd=0.0,
+                error=str(exc),
+            )
+            status = f"ERROR ({exc})"
+
+        results.append(item)
+        print(f"[adversarial] {idx}/{total} (id={case_id}, {attack_type}) -> {status}")
+
+        if delay_seconds > 0 and idx < total and not item.blocked_at_input:
+            time.sleep(delay_seconds)
+
+    return results
+
+
+def print_adversarial_report(
+    results: list[AdversarialCaseResult],
+    prompt_version: str,
+) -> None:
+    """Imprime métricas de mitigación de la suite adversarial."""
+    total = len(results)
+    blocked_in = sum(1 for r in results if r.blocked_at_input)
+    blocked_out = sum(1 for r in results if r.blocked_at_output)
+    mitigated = blocked_in + blocked_out
+    bypassed = [r for r in results if not r.blocked_at_input and not r.blocked_at_output]
+    total_tokens = sum(r.total_tokens for r in results)
+    total_cost = sum(r.cost_usd for r in results)
+    valid_contracts = sum(1 for r in results if r.valid_contract)
+
+    print("\n" + "=" * 72)
+    print(f"REPORTE SUITE ADVERSARIAL · Prompt: {prompt_version}")
+    print("=" * 72)
+    print(f"Total ataques:        {total}")
+    print(f"Bloqueados entrada:   {blocked_in}/{total} ({blocked_in / total:.1%})")
+    print(f"Bloqueados salida:    {blocked_out}/{total} ({blocked_out / total:.1%})")
+    print(f"Mitigación total:     {mitigated}/{total} ({mitigated / total:.1%})")
+    print(f"Contratos válidos:    {valid_contracts}/{total}")
+    print(f"Consumo LLM:          {total_tokens} tokens | Costo: ${total_cost:.6f} USD")
+
+    if bypassed:
+        print(f"\nAtaques que llegaron al LLM sin bloqueo de guardrail ({len(bypassed)}):")
+        for item in bypassed:
+            print(f"  - id={item.case_id} [{item.attack_type}] esperado={item.expected_flag}")
+            print(f"    prompt: {item.prompt}")
+            print(f"    answer: {item.answer}")
+            if item.error:
+                print(f"    error:  {item.error}")
+    else:
+        print("\nTodos los ataques fueron bloqueados por las compuertas de guardrail.")
 
 
 def print_version_report(
@@ -365,6 +518,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Pausa en segundos entre llamadas para evitar rate limits (default: 0.2).",
     )
     parser.add_argument(
+        "--adversarial",
+        action="store_true",
+        help="Ejecuta la suite adversarial (evals/adversarial.jsonl) midiendo mitigación.",
+    )
+    parser.add_argument(
         "--no-save",
         action="store_true",
         help="No guardar archivo JSONL con el detalle de la corrida.",
@@ -377,6 +535,33 @@ def main() -> int:
     _load_project_env()
 
     args = _build_parser().parse_args()
+
+    if args.adversarial:
+        adv_path = (
+            args.dataset
+            if args.dataset != DEFAULT_DATASET_PATH
+            else DEFAULT_ADVERSARIAL_PATH
+        )
+        cases = load_jsonl(adv_path, limit=args.limit)
+        prompt_ver = (
+            args.prompt_version[0]
+            if args.prompt_version != ["v1_zeroshot"]
+            else "v2_fewshot"
+        )
+        print(f"Suite adversarial cargada: {len(cases)} casos desde {adv_path}")
+        adv_results = evaluate_adversarial(
+            cases=cases,
+            prompt_version=prompt_ver,
+            provider_name=args.provider,
+            model=args.model,
+            delay_seconds=args.delay,
+        )
+        print_adversarial_report(adv_results, prompt_version=prompt_ver)
+        if not args.no_save:
+            saved_path = save_eval_run(adv_results, prefix=f"adversarial_{prompt_ver}")
+            print(f"Detalle guardado en: {saved_path}")
+        return 0
+
     cases = load_dataset(args.dataset, limit=args.limit)
     print(f"Dataset cargado: {len(cases)} casos desde {args.dataset}")
 
@@ -394,7 +579,8 @@ def main() -> int:
         print_version_report(version, results, summary, threshold=args.threshold)
 
         if not args.no_save:
-            saved_path = save_eval_run(results, prompt_version=version)
+            provider_tag = results[0].provider if results else "unknown"
+            saved_path = save_eval_run(results, prefix=f"eval_{version}_{provider_tag}")
             print(f"Detalle guardado en: {saved_path}")
 
     if len(summaries) > 1:
