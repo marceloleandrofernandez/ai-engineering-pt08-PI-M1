@@ -98,7 +98,6 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
 - **Decisiones tomadas:**
   - **Balance estricto por categoría (10 casos c/u):** asegura que el accuracy global no quede sesgado por una sola clase y que el desglose por categoría sea comparable.
   - **Cobertura deliberada de casos difíciles (15 `hard` vs 25 `easy`):** se incluyeron mensajes cortos informales con typos y casos frontera decididos de antemano (`billing` vs `technical` en errores de descarga/timbrado, `other` vs `billing` en preventa, `technical` vs `account` en activación/401) para diferenciar versiones de prompts en los evals.
-  - **Sin copiar ejemplos de la consigna:** los 8 casos ilustrativos fueron reemplazados por consultas originales para evitar sobreajuste en las pruebas.
 - **Verificación realizada:**
   - Validación de formato JSONL y conteo: `40` líneas válidas (`billing`: 10, `technical`: 10, `account`: 10, `other`: 10; `easy`: 25, `hard`: 15).
 
