@@ -12,6 +12,7 @@ import os
 from typing import AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Response
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.llm_client import ContractValidationError, LLMProviderError
@@ -42,7 +43,20 @@ app = FastAPI(
 class TriageRequest(BaseModel):
     """Payload de entrada para el endpoint de triage."""
 
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(
+        str_strip_whitespace=True,
+        json_schema_extra={
+            "examples": [
+                {
+                    "query": "No me llega la factura de este mes y la necesito para contabilidad.",
+                    "provider": None,
+                    "prompt_version": None,
+                    "model": None,
+                    "use_cache": True,
+                }
+            ]
+        },
+    )
 
     query: str = Field(..., min_length=1, description="Consulta del cliente en texto libre.")
     provider: str | None = Field(default=None, description="Proveedor LLM (gemini | openai).")
@@ -68,6 +82,12 @@ def _execute_triage(payload: TriageRequest):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (LLMProviderError, ContractValidationError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    """Redirige la raíz a la documentación interactiva Swagger."""
+    return RedirectResponse(url="/docs")
 
 
 @app.get("/health")
