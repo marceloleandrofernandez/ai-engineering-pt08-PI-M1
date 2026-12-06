@@ -7,9 +7,11 @@ import argparse
 import os
 from pathlib import Path
 import sys
+import time
 
 from dotenv import load_dotenv
 
+from src.cache import TriageCache, build_cache_key
 from src.guardrail import InputGuardrail, OutputGuardrail
 from src.llm_client import (
     LLMClientError,
@@ -47,6 +49,7 @@ def run_triage(
     prompt_version: str | None = None,
     model: str | None = None,
     log_metrics: bool = True,
+    use_cache: bool = True,
 ) -> ValidatedTriageResult:
     """
     Ejecuta el pipeline completo de triage para una consulta y devuelve
@@ -90,6 +93,40 @@ def run_triage(
 
     prompt = load_prompt(resolved_prompt_name)
     provider = get_provider(provider_name=provider_name, model=model)
+    resolved_model = getattr(provider, "model", model or "unknown")
+
+    cache = TriageCache()
+    cache_key = build_cache_key(
+        query=sanitized_query,
+        provider=provider.provider_name,
+        model=resolved_model,
+        prompt_version=resolved_prompt_name,
+    )
+    if use_cache:
+        cache_start = time.perf_counter()
+        cached_triage = cache.get(cache_key)
+        if cached_triage is not None:
+            cache_latency = time.perf_counter() - cache_start
+            if log_metrics:
+                record_metric(
+                    provider=provider.provider_name,
+                    model=resolved_model,
+                    prompt_version=resolved_prompt_name,
+                    usage=TokenUsage(),
+                    latency_seconds=cache_latency,
+                    retries=0,
+                    status="cache_hit",
+                    cached=True,
+                )
+            return ValidatedTriageResult(
+                triage=cached_triage,
+                usage=TokenUsage(),
+                latency_seconds=cache_latency,
+                retries_used=0,
+                provider=provider.provider_name,
+                model=resolved_model,
+                cached=True,
+            )
 
     temperature = (
         prompt.temperature
@@ -117,7 +154,7 @@ def run_triage(
         if log_metrics:
             record_metric(
                 provider=provider.provider_name,
-                model=getattr(provider, "model", model or "unknown"),
+                model=resolved_model,
                 prompt_version=resolved_prompt_name,
                 usage=TokenUsage(),
                 latency_seconds=0.0,
@@ -130,6 +167,9 @@ def run_triage(
     is_safe_output, output_flag, final_triage = output_guard.validate_and_sanitize(
         result.triage
     )
+    if use_cache and is_safe_output:
+        cache.set(cache_key, final_triage)
+
     final_result = ValidatedTriageResult(
         triage=final_triage,
         usage=result.usage,
@@ -138,6 +178,7 @@ def run_triage(
         provider=result.provider,
         model=result.model,
         guardrail_triggered=None if is_safe_output else output_flag,
+        cached=False,
     )
 
     if log_metrics:
@@ -150,6 +191,7 @@ def run_triage(
             retries=final_result.retries_used,
             status="ok" if is_safe_output else "blocked_output",
             guardrail_triggered=final_result.guardrail_triggered,
+            cached=False,
         )
     return final_result
 
@@ -191,6 +233,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Imprime el JSON en una sola línea sin indentación.",
     )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Desactiva la caché MD5 para esta ejecución.",
+    )
     return parser
 
 
@@ -221,6 +268,7 @@ def main() -> int:
             provider_name=args.provider,
             prompt_version=args.prompt_version,
             model=args.model,
+            use_cache=not args.no_cache,
         )
     except (ValueError, FileNotFoundError, LLMClientError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

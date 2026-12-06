@@ -161,6 +161,21 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
   - `python -m evals.runner --adversarial --prompt-version v2_fewshot --delay 4.1`: `10/10` bloqueados en entrada (`0` tokens, `$0.0 USD`).
   - Re-chequeo sobre `evals/dataset.jsonl`: `0/40` falsos positivos tras ampliar los regex.
 
+### Paso 5.1 — Caché con hash MD5 (`src/cache.py`, `src/main.py`, `src/metrics.py`)
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - `src/cache.py`: normalización de consulta (`normalize_query`), generación de clave MD5 (`build_cache_key`) y persistencia local por hash en `data/cache/` (`TriageCache`).
+  - Integración en `src/main.py` (`use_cache`, flag `--no-cache`) y `src/metrics.py` (campo `cached`, `status="cache_hit"`).
+  - Exclusión de `data/cache/` en `.gitignore` y desactivación de caché en `evals/runner.py` (`use_cache=False`).
+- **Decisiones tomadas:**
+  - **Clave compuesta (`provider:model:prompt_version:normalized_query`):** evita devolver respuestas obsoletas si se cambia de proveedor, modelo o versión de prompt.
+  - **Caché posterior a `InputGuardrail` y solo para salidas seguras:** los intentos bloqueados no contaminan la caché ni omiten el registro de seguridad.
+  - **Desactivada en evals:** garantiza que la suite de evaluación siempre mida el comportamiento real del modelo.
+- **Verificación realizada:**
+  - Dos ejecuciones consecutivas de la CLI con la misma consulta (la segunda con variaciones de mayúsculas y espacios):
+    - Primera llamada (miss): `1,296` tokens, `2.2632s`, `$0.0007452 USD`, `cached=false`, `status="ok"`.
+    - Segunda llamada (hit): `0` tokens, `0.0063s` (~359x más rápida), `$0.0 USD`, `cached=true`, `status="cache_hit"`.
+
 <!-- Copiar esta plantilla para cada nuevo paso/commit:
 
 ### Paso X.Y — <Título del paso>

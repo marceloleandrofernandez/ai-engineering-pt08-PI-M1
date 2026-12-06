@@ -62,6 +62,7 @@ class ValidatedTriageResult:
     provider: str
     model: str
     guardrail_triggered: str | None = None
+    cached: bool = False
 
 
 class LLMProvider(ABC):

@@ -133,6 +133,7 @@ def evaluate_version(
                 prompt_version=prompt_version,
                 model=model,
                 log_metrics=False,
+                use_cache=False,
             )
             predicted = res.triage.category.value
             cost_usd = calculate_cost_usd(
@@ -294,6 +295,7 @@ def evaluate_adversarial(
                 prompt_version=prompt_version,
                 model=model,
                 log_metrics=False,
+                use_cache=False,
             )
             blocked_input = res.provider == "guardrail"
             blocked_output = (not blocked_input) and (res.guardrail_triggered is not None)

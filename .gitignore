@@ -14,6 +14,7 @@ __pycache__/
 PLAN.md
 M1/
 
-# Logs o archivos temporales del sistema
+# Logs, caché local o archivos temporales del sistema
+data/cache/
 .DS_Store
 Thumbs.db

@@ -137,6 +137,7 @@ def build_metric_entry(
     status: str = "ok",
     error: str | None = None,
     guardrail_triggered: str | None = None,
+    cached: bool = False,
     pricing_path: Path | None = None,
 ) -> dict[str, Any]:
     """Construye el registro estructurado listo para serializar en JSONL."""
@@ -157,6 +158,7 @@ def build_metric_entry(
         "latency_s": round(latency_seconds, 4),
         "cost_usd": cost_usd,
         "retries": retries,
+        "cached": cached,
         "status": status,
     }
     if guardrail_triggered is not None:
@@ -176,6 +178,7 @@ def record_metric(
     status: str = "ok",
     error: str | None = None,
     guardrail_triggered: str | None = None,
+    cached: bool = False,
     metrics_path: Path | None = None,
     pricing_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -193,6 +196,7 @@ def record_metric(
         status=status,
         error=error,
         guardrail_triggered=guardrail_triggered,
+        cached=cached,
         pricing_path=pricing_path,
     )
     with target_path.open("a", encoding="utf-8") as file:
