@@ -65,6 +65,18 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
   - Llamada real a `GeminiProvider` (`gemini-3.5-flash-lite`) con `v1_zeroshot`: `retries_used=0`, `496` tokens, `2.24s`, JSON válido para categoría `billing`.
   - Verificación de manejo de error en `OpenAIProvider` ante `429` sin créditos y en `GeminiProvider` ante `404` de modelo no disponible.
 
+### Paso 1.4 — CLI principal de triage (`src/main.py`)
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - Entrypoint CLI en `src/main.py` con `argparse` (consulta posicional o `-q/--query`, `--provider`, `--prompt-version`, `--model`, `--compact`).
+  - Función reutilizable `run_triage()` que coordina carga de prompt, selección de proveedor, prioridad de parámetros (YAML > `.env` > default) y validación del contrato.
+- **Decisiones tomadas:**
+  - **Separación estricta `stdout` / `stderr`:** `stdout` emite únicamente el JSON validado de `TriageResponse` (para consumo directo por otros sistemas), mientras que errores de entrada o proveedor van a `stderr` con código de salida `1`.
+  - **Carga explícita de `.env` y streams UTF-8:** se carga `.env` desde `PROJECT_ROOT` para no depender del directorio de trabajo ni de `find_dotenv()`, y se reconfigura `stdout`/`stderr` a UTF-8 en Windows para preservar tildes y eñes.
+- **Verificación realizada:**
+  - Ejecución real de la CLI con 4 consultas cubriendo `billing`, `technical`, `account` y `other`, todas devolviendo JSON válido conforme al contrato.
+  - Ejecución con consulta vacía (`""`) devolviendo error limpio por `stderr` y salida con código distinto de 0.
+
 <!-- Copiar esta plantilla para cada nuevo paso/commit:
 
 ### Paso X.Y — <Título del paso>
