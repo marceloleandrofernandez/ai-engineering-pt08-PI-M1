@@ -1,0 +1,5 @@
+pydantic
+python-dotenv
+pyyaml
+openai
+google-genai
