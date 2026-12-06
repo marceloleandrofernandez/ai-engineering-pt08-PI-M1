@@ -200,17 +200,9 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
 - **Verificación realizada:**
   - Pruebas con `fastapi.testclient.TestClient`: `GET /health` (`200`), `POST /triage` (`200`, categoría `billing`, JSON válido del contrato) y `POST /triage/detailed` frente a ataque de exfiltración (`200`, bloqueado por `EXFILTRATION_SYSTEM_PROMPT` con `0` tokens y `$0.0 USD`).
 
-<!-- Copiar esta plantilla para cada nuevo paso/commit:
-
-### Paso X.Y — <Título del paso>
-- **Fecha:** YYYY-MM-DD
+### Paso 6.1 — Documentación final y auditoría (`README.md`)
+- **Fecha:** 2026-12-06
 - **Implementado:**
-  - ...
-- **Decisiones tomadas:**
-  - **Decisión:** ...
-  - **Alternativas consideradas:** ...
-  - **Justificación:** ...
+  - `README.md` autocontenido con arquitectura, estructura del repositorio, guía de setup e instalación, ejemplos reales de uso (CLI, API FastAPI, suite de evals, suite adversarial y LLM-as-judge), comparativa empírica `v1_zeroshot` vs `v2_fewshot`, decisiones técnicas, observabilidad y limitaciones.
 - **Verificación realizada:**
-  - Comando corrido y resultado observado.
-
--->
+  - Auditoría de archivos versionados e historial Git (`git grep` / `git log -G`): sin credenciales ni secretos expuestos.
