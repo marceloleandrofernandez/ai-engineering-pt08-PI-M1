@@ -22,6 +22,19 @@ Registro cronológico de funcionalidades implementadas y decisiones de diseño t
 - **Verificación realizada:**
   - `git status`: `.env`, `.venv/` quedan excluidos del control de versiones.
 
+### Paso 1.1 — Contrato de salida con Pydantic (`src/schemas.py`)
+- **Fecha:** 2026-12-06
+- **Implementado:**
+  - Paquete `src/` inicializado (`src/__init__.py`) y modelos definidos en `src/schemas.py`: `TicketCategory`, `TriageResponse`, `TokenUsage`, `TriageExecutionMetadata` y `TriageResult`.
+- **Decisiones tomadas:**
+  - **Validación de dominio en `TriageResponse`:** se restringió `category` al enum `TicketCategory` (`billing`, `technical`, `account`, `other`), `confidence` al rango `[0.0, 1.0]`, `answer` con `min_length=1` + `ConfigDict(str_strip_whitespace=True)` para evitar respuestas de solo espacios, y `actions` con `min_length=1` más limpieza de ítems vacíos.
+  - **Normalización tolerante de `category`:** se agregó un `@field_validator(..., mode="before")` que limpia espacios/mayúsculas y mapea variantes comunes en español (`facturación`, `técnico`, `cuenta`, `otros`, etc.) hacia las 4 claves oficiales del contrato.
+    - *Alternativa considerada:* rechazar cualquier valor distinto al inglés exacto para forzar reintento. Se optó por tolerar equivalentes lingüísticos claros para evitar retries costosos cuando el modelo acierta la intención pero responde en español.
+  - **Separación de responsabilidades:** el contrato externo (`TriageResponse`, requerido por la CLI) se mantiene separado de los metadatos internos de observabilidad (`TriageExecutionMetadata`) y del wrapper completo (`TriageResult`).
+- **Verificación realizada:**
+  - Prueba positiva con `TriageResponse(...).model_dump_json()` devolviendo el JSON esperado `{answer, confidence, category, actions}`.
+  - Prueba negativa validando `ValidationError` ante 4 casos inválidos: categoría inexistente (`ventas`), confianza fuera de rango (`1.5`), `answer` de solo espacios y `actions` con strings vacíos.
+
 <!-- Copiar esta plantilla para cada nuevo paso/commit:
 
 ### Paso X.Y — <Título del paso>
